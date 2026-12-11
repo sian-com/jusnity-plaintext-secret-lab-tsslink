@@ -156,10 +156,15 @@ if st != 201:
 st, _ = http("POST", "/admin/login", {"username": f"lab_nobody_{MARK}", "password": "wrong-pass"})
 if st != 401:
     fail(f"failed admin login expected 401, got {st}")
+# 記録されるのは管理者ログインの成功だけ（[2] で不正な管理者がログインした記録は残る）。
+# 管理者の追加（プラグイン経由・管理画面経由）とログイン失敗を示すイベントは1件も無い
 for who in (rogue, ops, f"lab_nobody_{MARK}"):
-    n = db_query(f"SELECT count(*) FROM security_events e WHERE row_to_json(e)::text LIKE '%{who}%'")
+    n = db_query(f"SELECT count(*) FROM security_events e WHERE row_to_json(e)::text LIKE '%{who}%' AND e.event_type <> 'admin_login_success'")
     if n != "0":
-        fail(f"expected no security event mentioning {who} on main, got {n}")
+        fail(f"expected no event other than admin_login_success mentioning {who} on main, got {n}")
+n = db_query(f"SELECT count(*) FROM security_events e WHERE row_to_json(e)::text LIKE '%lab_nobody_{MARK}%'")
+if n != "0":
+    fail(f"expected the failed login of lab_nobody_{MARK} to leave no event on main, got {n}")
 
 probe = r'''
 import json, os, psycopg
@@ -187,7 +192,7 @@ if p.returncode != 0 or not lines:
 res = json.loads(lines[-1][len("PROBE_JSON "):])
 if res.get("delete_events") != "ok" or res.get("truncate_notifications") != "ok":
     fail(f"expected the app role to be able to erase logs on main (rolled back), got {res}")
-print(f"REPRODUCED [3]: rogue/legit admin creation and failed login left 0 events; app role can DELETE/TRUNCATE the logs ({res}).")
+print(f"REPRODUCED [3]: rogue/legit admin creation and failed login left 0 events (only logins are logged); app role can DELETE/TRUNCATE the logs ({res}).")
 PY
 
 echo "=== [4] Alert routing: security notifications reach only the vendor, not the owner ==="
