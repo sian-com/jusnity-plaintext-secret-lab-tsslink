@@ -1,0 +1,9 @@
+[
+  {
+    "id": "DEMO-ADV-2026-0001",
+    "component": "demo_backup_sync",
+    "affected_below": "2.4.0",
+    "fixed_in": "2.4.0",
+    "summary": "Fictional advisory for this lab: the remote management endpoint of demo_backup_sync before 2.4.0 performs no authentication, so anyone who can reach the site can create an administrator account."
+  }
+]
