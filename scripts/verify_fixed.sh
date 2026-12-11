@@ -167,10 +167,10 @@ p = compose("exec", "-T", "db", "pg_dump", "-U", "postgres", "--data-only", "dem
 if p.returncode != 0 or "COPY public.support_members" not in p.stdout:
     fail(f"pg_dump failed: rc={p.returncode} {p.stderr.strip()[:200]}")
 dump = p.stdout
-forbidden = SEED_PWS + [ADMIN_PW, pw, pw.encode().hex(), base64.b64encode(pw.encode()).decode().rstrip("=")]
-forbidden += [getattr(hashlib, h)(pw.encode()).hexdigest() for h in ("md5", "sha1", "sha256", "sha512")]
-for s in SEED_PWS:
-    forbidden.append(hashlib.sha256(s.encode()).hexdigest())
+forbidden = []
+for secret in SEED_PWS + [ADMIN_PW, pw]:
+    forbidden += [secret, secret.encode().hex(), base64.b64encode(secret.encode()).decode().rstrip("=")]
+    forbidden += [getattr(hashlib, h)(secret.encode()).hexdigest() for h in ("md5", "sha1", "sha256", "sha512")]
 for marker in forbidden:
     if marker in dump:
         fail(f"DB dump contains plaintext/reversible/unsalted form of a password ({marker[:12]}...)")
@@ -267,8 +267,13 @@ for svc in ("api", "db", "gateway"):
     cid = compose("ps", "-q", svc).stdout.strip()
     if not cid:
         fail(f"container for {svc} not found")
-    ports = json.loads(subprocess.run(["docker", "inspect", "-f", "{{json .NetworkSettings.Ports}}", cid],
-                                      capture_output=True, text=True, timeout=30).stdout or "{}")
+    insp = subprocess.run(["docker", "inspect", "-f", "{{json .NetworkSettings.Ports}}", cid],
+                          capture_output=True, text=True, timeout=30)
+    if insp.returncode != 0 or not insp.stdout.strip():
+        fail(f"docker inspect for {svc} failed (rc={insp.returncode}): {insp.stderr.strip()[:200]}")
+    ports = jload(insp.stdout, f"docker inspect {svc}")
+    if not isinstance(ports, dict):
+        fail(f"docker inspect for {svc} returned unexpected ports payload: {ports!r}")
     published = {k: v for k, v in ports.items() if v}
     if svc != "gateway" and published:
         fail(f"{svc} publishes host ports: {published}")

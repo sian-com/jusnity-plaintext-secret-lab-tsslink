@@ -68,18 +68,19 @@ def effective_recipients(configured: list[str]) -> list[str]:
 
 
 def record_event(event_type: str, actor: str, target: str, outcome: str, source_ip: str = "") -> int:
-    """セキュリティイベントを1行記録し、必須の宛先すべてに通知行を書く。パスワードは渡さない。"""
+    """セキュリティイベントと必須宛先への通知行を同一トランザクションで記録する。パスワードは渡さない。"""
     with connect() as conn:
-        row = conn.execute(
-            "INSERT INTO security_events (event_type, actor, target, outcome, source_ip) "
-            "VALUES (%s, %s, %s, %s, %s) RETURNING event_id",
-            (event_type, actor[:64], target[:128], outcome, source_ip[:64]),
-        ).fetchone()
-        for recipient in effective_recipients(ALERT_RECIPIENTS):
-            conn.execute(
-                "INSERT INTO security_notifications (event_id, recipient) VALUES (%s, %s)",
-                (row["event_id"], recipient),
-            )
+        with conn.transaction():
+            row = conn.execute(
+                "INSERT INTO security_events (event_type, actor, target, outcome, source_ip) "
+                "VALUES (%s, %s, %s, %s, %s) RETURNING event_id",
+                (event_type, actor[:64], target[:128], outcome, source_ip[:64]),
+            ).fetchone()
+            for recipient in effective_recipients(ALERT_RECIPIENTS):
+                conn.execute(
+                    "INSERT INTO security_notifications (event_id, recipient) VALUES (%s, %s)",
+                    (row["event_id"], recipient),
+                )
     return row["event_id"]
 
 
