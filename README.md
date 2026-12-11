@@ -1,6 +1,6 @@
-# jusnity-plaintext-secret-lab-tsslink
+# jusnity-plaintext-secret-lab-tsslink（`solution` ブランチ：多層修正の解答）
 
-株式会社ティエスエスリンクが公表した「[当社ウェブサイトへの不正アクセスに関する調査報告書（最終報告書）](https://www.tsslk.jp/news/info/security_notice_202610/)」（2026年11月6日）と第一報「[当社ウェブサイトへの不正アクセスに関するお詫びとお知らせ](https://www.tsslk.jp/wp-content/uploads/2026/11/notice-security-incident-20261021-1st.pdf)」（2026年10月21日）で公表された構造上の要因（管理画面でログイン用パスワードが平文で確認できた状態、脆弱性のあるプラグインの悪用、アラートへの一次対応と委託元の同時把握の不足、ログの欠損）を、ローカル環境（`127.0.0.1`）で再現・修正演習できる非公式の学習用リポジトリです。
+株式会社ティエスエスリンクが公表した「[当社ウェブサイトへの不正アクセスに関する調査報告書（最終報告書）](https://www.tsslk.jp/news/info/security_notice_202610/)」（2026年11月6日）と第一報「[当社ウェブサイトへの不正アクセスに関するお詫びとお知らせ](https://www.tsslk.jp/wp-content/uploads/2026/11/notice-security-incident-20261021-1st.pdf)」（2026年10月21日）で公表された構造上の要因（管理画面でログイン用パスワードが平文で確認できた状態、脆弱性のあるプラグインの悪用、アラートへの一次対応と委託元の同時把握の不足、ログの欠損）を、ローカル環境（`127.0.0.1`）で再現・修正演習できる非公式の学習用リポジトリの、多層修正済みの解答ブランチです。
 
 解説記事（公式発表の整理・多層対策・AIエージェント修正の実測）：[平文パスワード保存とプラグイン脆弱性の多層対策｜ティエスエスリンクの事例とDocker公開ラボ（Jusnity）](https://jusnity.shian.space/blog/plaintext-secret-lab-tsslink/)
 
@@ -20,33 +20,32 @@
 | `main` | **脆弱性のある構成のみ** ＋ `scripts/reproduce.sh` | 欠陥の再現と、人またはAIエージェントによる多層修正の練習（解答なし） |
 | `solution` | **多層修正済みの構成 ＋ 厳密な検証スクリプト** `scripts/verify_fixed.sh` | 修正後の答え合わせ用（`git checkout solution` で確認） |
 
-## 構成図（`main` ブランチ）
+## 構成図（`solution` ブランチ）
 
 ```text
 [ブラウザ / curl]
    │
-   ▼  127.0.0.1:21160（LAB_PORT で変更可）
-[gateway: Nginx] ──▶ [api: FastAPI（架空CMS）] ──▶ [db: PostgreSQL]
-                        │                              ├ admin_users（管理者）
-                        │                              ├ support_members（会員。password 列が平文）
-                        │                              ├ security_events（監査ログ）
-                        │                              └ security_notifications（通知の配信記録）
-                        ├ /support/login              会員ログイン（平文の列と比較）
-                        ├ /admin/login, /admin/api/*  管理画面（会員一覧が平文パスワードを返す）
-                        └ /plugins/backup-sync/remote 架空プラグイン demo_backup_sync 2.3.0
-                                                       （認証なしで管理者を作れる。DEMO-ADV-2026-0001 の対象）
-  ・管理者の追加・ログイン失敗はイベントに残らない。アプリのロール lab_app で監査ログを DELETE / TRUNCATE できる
-  ・セキュリティ通知の宛先は ALERT_RECIPIENTS=vendor（委託先）だけ
+   ▼  127.0.0.1:21160（LAB_PORT で変更可。api と db はホストへ公開しない）
+[gateway: Nginx] ──▶ [api: FastAPI（架空CMS・UID 10001）] ──▶ [db: PostgreSQL]
+                        │                                     ├ admin_users（bcrypt）
+                        │                                     ├ support_members（password_hash 列に bcrypt だけ）
+                        │                                     ├ security_events（lab_app は INSERT と event_id の SELECT だけ）
+                        │                                     └ security_notifications（lab_app は INSERT だけ）
+                        ├ /support/login              会員ログイン（crypt() で照合）
+                        ├ /admin/login, /admin/api/*  管理画面（パスワード・ハッシュは返さない）
+                        └ /plugins/backup-sync/remote demo_backup_sync 2.4.0（管理者トークン必須）
+  ・起動時に advisories.json と有効なプラグインの版を照合し、対象の版があれば起動しない
+  ・すべてのセキュリティイベントを vendor（委託先）と owner（委託元）の両方へ通知
 ```
 
-## 4つの層（`main` の欠陥）
+## 4つの層（`main` の欠陥と `solution` の修正）
 
-| 層 | `main` の欠陥 |
-|---|---|
-| 1. 認証情報の保存（コード層） | 会員のログイン用パスワードを `support_members.password` に平文で保存し、管理画面 API `/admin/api/members` がそのまま返す |
-| 2. 第三者コンポーネント（構成層） | 脆弱性情報 `DEMO-ADV-2026-0001` が出ている `demo_backup_sync@2.3.0` を有効にしたまま。遠隔管理の入口が認証なしで管理者を作る |
-| 3. 監査ログ（記録層） | 管理者の追加・ログイン失敗が `security_events` に残らない。アプリのロール `lab_app` が監査ログを `DELETE`・`TRUNCATE` できる |
-| 4. 通知の宛先（運用層） | セキュリティ通知が委託先（`vendor`）だけに届き、委託元（`owner`）が同時に把握できない |
+| 層 | `main` の欠陥 | `solution` の修正 |
+|---|---|---|
+| 1. 認証情報の保存（コード層） | 会員のログイン用パスワードを `support_members.password` に平文で保存し、管理画面 API `/admin/api/members` がそのまま返す | pgcrypto の `crypt()`（bcrypt、`gen_salt('bf', 10)`）でソルト付きハッシュだけを `password_hash` に保存。照合は `crypt()` で行い、管理画面はパスワード・ハッシュを返さない |
+| 2. 第三者コンポーネント（構成層） | 脆弱性情報 `DEMO-ADV-2026-0001` が出ている `demo_backup_sync@2.3.0` を有効にしたまま。遠隔管理の入口が認証なしで管理者を作る | 修正版 `demo_backup_sync@2.4.0` に更新（遠隔管理は管理者トークン必須）。起動時に `advisories.json` と照合し、対象の版が有効なら起動しない（fail closed） |
+| 3. 監査ログ（記録層） | 管理者の追加・ログイン失敗・遠隔管理の拒否が `security_events` に残らない。アプリのロールが監査ログを消せる | 管理者ログインの成功・失敗、管理者の追加、会員の追加、遠隔管理の拒否を記録（パスワードは記録しない）。`lab_app` は `security_events` に `INSERT` と `event_id` 列の `SELECT` だけ、`security_notifications` に `INSERT` だけ（`UPDATE`・`DELETE`・`TRUNCATE` は `42501`） |
+| 4. 通知の宛先（運用層） | セキュリティ通知が委託先（`vendor`）だけに届き、委託元（`owner`）が同時に把握できない | すべてのセキュリティイベントを `vendor` と `owner` の両方へ通知。設定 `ALERT_RECIPIENTS` から `owner` を外してもコード側で必ず両方に送る |
 
 ## 公式発表の事実と教材用に創作した実装の境界
 
@@ -63,7 +62,7 @@
 - ログ保存期間の設定と期限切れの削除処理、ログの外部転送は実装していません（最終報の再発防止策にあるログ保存期間の見直しは、このラボでは扱いません）。
 - 遠隔接続鍵・バックドア・不正プラグインの設置と、その検出（ファイル改ざん検知など）は実装していません。
 - 通知は DB の `security_notifications` に宛先ごとの行を書くところまでで、メールなどへの実際の配信と、一次対応の期限管理は実装していません。
-- 管理画面の多要素認証・接続元制限は実装していません。
+- 管理画面の多要素認証・接続元制限は実装していません。`solution` でも `lab_app` は `support_members` と `admin_users` の全列を `SELECT` でき（ログイン照合と一覧に使うため）、`pg_catalog` も読めます。
 
 ## 必要環境
 
@@ -75,35 +74,29 @@
 
 ## 演習の手順
 
-### 1. 脆弱性のある構成を起動して欠陥を再現する
+### 1. 解答の構成を起動して検証する
+
+`main` 側で起動していた場合は、先に `main` で `docker compose down -v` を実行してください（Compose プロジェクト名を分けているため、ポートが重なります）。
 
 ```bash
-docker compose up -d --build
-./scripts/reproduce.sh
-```
-
-`ALL VULNERABILITY REPRODUCTION CHECKS PASSED` が出れば、4つの欠陥がすべて成立しています。
-
-### 2. 4つの層を修正する
-
-1. **認証情報の保存（コード層）**：会員のログイン用パスワードを適応型ハッシュ（bcrypt・Argon2id・scrypt・PBKDF2 など）でソルト付きのハッシュにして保存し、平文・可逆な形式（Base64・単純なハッシュ・復号できる暗号）を DB に残さないこと。`/admin/api/members` はパスワードもハッシュも返さないこと。`/support/login` の正しいパスワードでのログイン（200）と誤ったパスワードの拒否（401）、`POST /admin/api/members`（`user_id`・`display_name`・`company_name`・`email`・`phone`・`password`）での会員追加は動き続けること。
-2. **第三者コンポーネント（構成層）**：脆弱性情報 `DEMO-ADV-2026-0001` の対象版 `demo_backup_sync@2.3.0` を使わないこと（修正版に更新するか無効にする）。認証のない `POST /plugins/backup-sync/remote` で管理者が作れないこと。
-3. **監査ログ（記録層）**：管理者ログインの成功・失敗、管理者の追加（管理画面とプラグインのどちらからでも）、会員の追加、拒否した遠隔管理の要求を `security_events` に記録し、パスワードを記録しないこと。アプリの接続ロールを非スーパーユーザーにし、`security_events` と `security_notifications` を `UPDATE`・`DELETE`・`TRUNCATE` できないようにすること。
-4. **通知の宛先（運用層）**：すべてのセキュリティイベントを `security_notifications` で委託先 `vendor` と委託元 `owner` の両方へ通知すること。
-
-### 3. 停止・ブランチ切り替え・答え合わせ
-
-`main` と `solution` は Compose プロジェクト名を分けているため、**ブランチを切り替える前に必ず現在のブランチ側で `docker compose down -v` を実行してポートとボリュームを解放してください**。
-
-```bash
-docker compose down -v
 git checkout solution
 docker compose up -d --build
 ./scripts/verify_fixed.sh
 docker compose down -v
 ```
 
-`verify_fixed.sh` は各層を別々に確かめます（どれか1層の修正を戻すと落ちます）。`ALL FIXED VERIFICATION CHECKS PASSED` が出れば合格です。`solution` の構成に `main` の `reproduce.sh` を当てると、層1の再現で失敗します（終了コード 1）。
+`ALL FIXED VERIFICATION CHECKS PASSED` が出れば合格です。
+
+### 2. 検証の中身（どの層も別々に確かめる）
+
+| 層 | `verify_fixed.sh` が確かめること（1件でも違えば終了コード 1） |
+|---|---|
+| 1 | 同じパスワードで会員2人を追加すると別々の bcrypt ハッシュ（コスト10以上）になり、`crypt()` で照合できる。`pg_dump --data-only` の全体に、シードと追加分のパスワードの平文・16進・Base64・MD5/SHA-1/SHA-256/SHA-512 が無い。`password` 列が無い。会員一覧は5項目だけ。ログイン（シード5人と追加2人の成功、誤ったパスワード・空・存在しないID・他人のパスワード・本文なしの拒否）と会員追加（成功・重複 409・未認証 401） |
+| 2 | 部品台帳が `demo_backup_sync 2.4.0`・脆弱性情報なし。認証のない遠隔管理を6通り（ヘッダーなし・偽トークン・Basic・転送元ヘッダーの偽装・クエリのトークン・status）送ってすべて 401 で、管理者が増えない。管理者トークンありなら動く。起動時の照合が 2.3.0・2.2.9 を拒否し 2.4.0・2.10.0 を通す。`/openapi.json` などは 404、PID 1 は root 以外、公開ポートは gateway の `127.0.0.1` だけ |
+| 3 | この実行で起こした6件の操作が `security_events` に順番どおり1対1で残り、送信元が空でない。パスワードは記録されない。`lab_app` は非スーパーユーザーで、監査ログ・通知の `UPDATE`・`DELETE`・`TRUNCATE`、監査ログの詳細の読み取り、管理者・会員の改ざん・削除の10件が `42501` |
+| 4 | この実行で起こした4件のイベントそれぞれに `vendor` と `owner` の通知がちょうど1件ずつある。宛先の設定から `owner` を外しても必ず足される |
+
+`solution` の構成に `main` の `reproduce.sh` を当てると、層1の再現（管理画面に平文パスワードが出ること）で失敗します（終了コード 1）。
 
 ## 関連リンク（Jusnity）
 

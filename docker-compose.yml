@@ -1,4 +1,4 @@
-name: jusnity-lab-d58-main
+name: jusnity-lab-d58-solution
 
 services:
   db:
@@ -19,10 +19,11 @@ services:
     build: ./app
     environment:
       DATABASE_URL: postgresql://lab_app:lab_app_demo_pass@db:5432/demo_cms
-      # 有効なプラグインと版（name@version）。2.3.0 には教材用の脆弱性情報 DEMO-ADV-2026-0001 が出ている
-      ACTIVE_PLUGINS: "demo_backup_sync@2.3.0"
-      # セキュリティ通知の宛先。保守運用の委託先（vendor）だけで、委託元（owner）が同時に把握できない
-      ALERT_RECIPIENTS: "vendor"
+      # 有効なプラグインと版（name@version）。DEMO-ADV-2026-0001 の修正版 2.4.0 に更新した。
+      # 脆弱性情報の対象版を指定すると、アプリは起動時に止まる（fail closed）
+      ACTIVE_PLUGINS: "demo_backup_sync@2.4.0"
+      # セキュリティ通知の宛先。委託先（vendor）と委託元（owner）の両方。owner を外してもコード側で必ず足す
+      ALERT_RECIPIENTS: "vendor,owner"
     depends_on:
       db:
         condition: service_healthy

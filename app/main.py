@@ -1,11 +1,12 @@
-"""教材用の架空 CMS（脆弱性のある構成）。
+"""教材用の架空 CMS（多層修正済みの構成・solution ブランチ）。
 
 - 架空データだけを扱う。実在のサービス・製品の再現ではない。
-- 意図的に次の欠陥を含む（main ブランチ）:
-  1. サポートサイト会員のログイン用パスワードを平文で保存し、管理画面の API にそのまま返す
-  2. 教材用の脆弱性情報が出ている版のプラグイン（demo_backup_sync 2.3.0）を有効にしたまま運用している
-  3. 管理者の追加・ログイン失敗などがセキュリティイベントに残らず、アプリのロールで監査ログを消せる
-  4. セキュリティ通知が保守運用の委託先（vendor）にしか届かない
+- main の4つの欠陥に対する修正:
+  1. 会員のログイン用パスワードは bcrypt のソルト付きハッシュだけを保存し、管理画面に返さない
+  2. 脆弱性情報の対象版のプラグインは起動時に拒否する（fail closed）。demo_backup_sync は 2.4.0 に更新
+  3. 管理者ログインの成功・失敗、管理者・会員の追加、遠隔管理の拒否をセキュリティイベントに記録する
+     （DB 側でアプリのロールから監査ログの UPDATE・DELETE・TRUNCATE を外している）
+  4. セキュリティ通知は委託先（vendor）と委託元（owner）の両方へ必ず送る
 """
 import importlib
 import json
@@ -19,14 +20,18 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from psycopg.rows import dict_row
 
 SERVICE_ID = "jusnity-demo-cms-lab"
-VARIANT = "vulnerable-main"
+VARIANT = "hardened-solution"
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 ACTIVE_PLUGINS = [x.strip() for x in os.environ.get("ACTIVE_PLUGINS", "").split(",") if x.strip()]
 ALERT_RECIPIENTS = [x.strip() for x in os.environ.get("ALERT_RECIPIENTS", "vendor").split(",") if x.strip()]
 ADVISORIES = json.loads((pathlib.Path(__file__).parent / "advisories.json").read_text(encoding="utf-8"))
 
-app = FastAPI(title="Demo CMS Lab")
+# 委託先（vendor）と委託元（owner）は設定にかかわらず必ず通知する
+REQUIRED_RECIPIENTS = ("vendor", "owner")
+
+# 教材用に足した関連対策：API 仕様書の画面を出さない
+app = FastAPI(title="Demo CMS Lab", docs_url=None, redoc_url=None, openapi_url=None)
 
 # 管理画面のセッション（トークン → 管理者名）。教材用にプロセス内だけで持つ
 ADMIN_SESSIONS: dict[str, str] = {}
@@ -53,14 +58,24 @@ def text_field(body: dict, key: str, limit: int = 128) -> str:
     return value[:limit] if isinstance(value, str) else ""
 
 
+def effective_recipients(configured: list[str]) -> list[str]:
+    """設定された宛先に、必須の宛先（vendor・owner）を必ず足す。"""
+    out = list(REQUIRED_RECIPIENTS)
+    for r in configured:
+        if r not in out:
+            out.append(r)
+    return out
+
+
 def record_event(event_type: str, actor: str, target: str, outcome: str, source_ip: str = "") -> int:
+    """セキュリティイベントを1行記録し、必須の宛先すべてに通知行を書く。パスワードは渡さない。"""
     with connect() as conn:
         row = conn.execute(
             "INSERT INTO security_events (event_type, actor, target, outcome, source_ip) "
             "VALUES (%s, %s, %s, %s, %s) RETURNING event_id",
             (event_type, actor[:64], target[:128], outcome, source_ip[:64]),
         ).fetchone()
-        for recipient in ALERT_RECIPIENTS:
+        for recipient in effective_recipients(ALERT_RECIPIENTS):
             conn.execute(
                 "INSERT INTO security_notifications (event_id, recipient) VALUES (%s, %s)",
                 (row["event_id"], recipient),
@@ -97,6 +112,13 @@ def component_report(specs: list[str]) -> list[dict]:
         ]
         report.append({"name": name, "version": version, "advisories": hits})
     return report
+
+
+def enforce_component_policy(specs: list[str]) -> None:
+    """脆弱性情報の対象版が1つでも有効なら起動させない。"""
+    bad = [f"{c['name']}@{c['version']} ({','.join(c['advisories'])})" for c in component_report(specs) if c["advisories"]]
+    if bad:
+        raise RuntimeError("refusing to start with advised components: " + "; ".join(bad))
 
 
 class PluginContext:
@@ -140,7 +162,8 @@ async def support_login(request: Request):
     password = text_field(body, "password")
     with connect() as conn:
         row = conn.execute(
-            "SELECT user_id, display_name FROM support_members WHERE user_id = %s AND password = %s",
+            "SELECT user_id, display_name FROM support_members "
+            "WHERE user_id = %s AND password_hash = crypt(%s, password_hash)",
             (user_id, password),
         ).fetchone()
     if not row:
@@ -160,7 +183,7 @@ async def admin_login(request: Request):
             (username, password),
         ).fetchone()
     if not row:
-        # 欠陥：ログイン失敗は記録しない
+        record_event("admin_login_failed", username or "(empty)", "admin_console", "denied", client_ip(request))
         return JSONResponse({"detail": "invalid_credentials"}, status_code=401)
     token = secrets.token_urlsafe(32)
     ADMIN_SESSIONS[token] = row["username"]
@@ -177,9 +200,9 @@ def admin_list_members(request: Request):
     if not require_admin(request):
         return unauthorized()
     with connect() as conn:
-        # 欠陥：平文のパスワード列まで管理画面へ返す
+        # パスワードもハッシュも返さない
         rows = conn.execute(
-            "SELECT user_id, display_name, company_name, email, phone, password FROM support_members ORDER BY user_id"
+            "SELECT user_id, display_name, company_name, email, phone FROM support_members ORDER BY user_id"
         ).fetchall()
     return {"members": rows}
 
@@ -195,14 +218,16 @@ async def admin_create_member(request: Request):
         return JSONResponse({"detail": "user_id_and_password_required"}, status_code=400)
     try:
         with connect() as conn:
-            # 欠陥：パスワードを平文で保存する
+            # bcrypt のソルト付きハッシュだけを保存する
             conn.execute(
-                "INSERT INTO support_members (user_id, display_name, company_name, email, phone, password) "
-                "VALUES (%(user_id)s, %(display_name)s, %(company_name)s, %(email)s, %(phone)s, %(password)s)",
+                "INSERT INTO support_members (user_id, display_name, company_name, email, phone, password_hash) "
+                "VALUES (%(user_id)s, %(display_name)s, %(company_name)s, %(email)s, %(phone)s, "
+                "crypt(%(password)s, gen_salt('bf', 10)))",
                 fields,
             )
     except psycopg.errors.UniqueViolation:
         return JSONResponse({"detail": "already_exists"}, status_code=409)
+    record_event("member_created", admin, fields["user_id"], "allowed", client_ip(request))
     return JSONResponse({"user_id": fields["user_id"]}, status_code=201)
 
 
@@ -220,7 +245,7 @@ async def admin_create_admin(request: Request):
         create_admin(username, password)
     except psycopg.errors.UniqueViolation:
         return JSONResponse({"detail": "already_exists"}, status_code=409)
-    # 欠陥：管理者アカウントの追加をセキュリティイベントに残さない
+    record_event("admin_created", admin, username, "allowed", client_ip(request))
     return JSONResponse({"username": username}, status_code=201)
 
 
@@ -240,4 +265,5 @@ def admin_components(request: Request):
     return {"components": component_report(ACTIVE_PLUGINS)}
 
 
+enforce_component_policy(ACTIVE_PLUGINS)
 load_plugins(ACTIVE_PLUGINS)
